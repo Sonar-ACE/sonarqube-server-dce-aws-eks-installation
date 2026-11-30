@@ -1,0 +1,286 @@
+initSysctl:
+  enabled: false
+initFs:
+  enabled: false
+tests:
+  # This chart's legacy UI test Pod does not meet restricted Pod Security.
+  enabled: false
+service:
+  type: ClusterIP
+  internalPort: 9000
+serviceAccount:
+  create: true
+  name: ${app_service_account}
+  automountToken: true
+  annotations:
+    eks.amazonaws.com/role-arn: ${app_role}
+monitoringPasscodeSecretName: sonarqube-monitoring-secret
+monitoringPasscodeSecretKey: monitoring-passcode
+jdbcOverwrite:
+  enabled: true
+  jdbcUrl: jdbc:postgresql://${database_host}:5432/${database_name}?sslmode=require
+  jdbcUsername: ${jsonencode(database_username)}
+  jdbcSecretName: sonarqube-db-secret
+  jdbcSecretPasswordKey: jdbc-password
+applicationNodes:
+  replicaCount: ${application_replicas}
+  existingJwtSecret: sonarqube-jwt-secret
+  port: 9003
+  webPort: 4023
+  cePort: 4024
+  nodeSelector:
+    sonar-role: core
+  annotations:
+    # ALB terminates public TLS and reaches the app without an Istio client identity.
+    traffic.sidecar.istio.io/excludeInboundPorts: "9000"
+  podDisruptionBudget:
+    minAvailable: 2
+  resources:
+    requests:
+      cpu: "1"
+      memory: 4096Mi
+      ephemeral-storage: 10Gi
+    limits:
+      cpu: "4"
+      memory: 10240Mi
+      ephemeral-storage: 100Gi
+  sonarProperties:
+    sonar.core.serverBaseURL: https://${domain}
+    sonar.vortex.enabled: ${enable_vortex}
+    sonar.agentic.storage.type: S3
+    sonar.agentic.storage.bucket: ${bucket}
+    sonar.agentic.storage.region: ${region}
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app: sonarqube-dce
+              release: sonarqube
+              sonarqube.datacenter/type: app
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: topology.kubernetes.io/zone
+            labelSelector:
+              matchLabels:
+                app: sonarqube-dce
+                release: sonarqube
+                sonarqube.datacenter/type: app
+searchNodes:
+  replicaCount: 3
+  nodeSelector:
+    sonar-role: search
+  tolerations:
+    - key: sonar-role
+      operator: Equal
+      value: search
+      effect: NoSchedule
+  persistence:
+    enabled: true
+    storageClass: gp3
+    size: 100Gi
+  sonarProperties:
+    sonar.search.javaOpts: "-Xms16G -Xmx16G"
+  resources:
+    requests:
+      cpu: "4"
+      memory: 20Gi
+      ephemeral-storage: 2Gi
+    limits:
+      cpu: "7"
+      memory: 24Gi
+      ephemeral-storage: 10Gi
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app: sonarqube-dce-search
+              release: sonarqube
+        - topologyKey: topology.kubernetes.io/zone
+          labelSelector:
+            matchLabels:
+              app: sonarqube-dce-search
+              release: sonarqube
+ingress:
+  enabled: true
+  ingressClassName: alb
+  hosts:
+    - name: ${domain}
+      path: /
+      pathType: Prefix
+  annotations:
+    alb.ingress.kubernetes.io/scheme: ${alb_scheme}
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: ${certificate}
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/healthcheck-path: /api/system/status
+    alb.ingress.kubernetes.io/healthcheck-port: traffic-port
+mcp:
+  enabled: ${enable_mcp}
+  nodeSelector:
+    sonar-role: core
+  persistence:
+    enabled: true
+    storageClass: gp3
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+agenticSigningSecret:
+  existingSecret: agentic-instance-secret
+  key: instance-secret
+gvisor:
+  enabled: true
+  runtimeClassName: gvisor
+  handler: runsc
+  nodeSelector:
+    sonar-role: agent-runtime
+    gvisor.enabled: "true"
+  installer:
+    enabled: false
+keda:
+  enabled: false
+agentKeyDerivation:
+  nodeSelector:
+    sonar-role: core
+agentOrchestrator:
+  enabled: ${enable_orchestrator}
+  replicaCount: 2
+  nodeSelector:
+    sonar-role: core
+  serviceAccount:
+    create: true
+    name: sonarqube-agent-orchestrator
+    automountToken: true
+    annotations:
+      eks.amazonaws.com/role-arn: ${orchestrator_role}
+  storage:
+    type: S3
+    region: ${region}
+    bucket: ${bucket}
+    pathStyle: false
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 5
+  terminationGracePeriodSeconds: 2580
+vortexAnalysis:
+  enabled: ${enable_vortex}
+  replicaCount: 3
+  nodeSelector:
+    sonar-role: core
+  serviceAccount:
+    create: true
+    name: sonarqube-vortex-analysis
+    automountToken: true
+    annotations:
+      eks.amazonaws.com/role-arn: ${vortex_role}
+  storage:
+    type: S3
+    region: ${region}
+    bucket: ${bucket}
+    pathStyleAccess: false
+  autoscaling:
+    enabled: true
+    minReplicas: 3
+    maxReplicas: 20
+    aggregateAcrossReplicas: true
+  terminationGracePeriodSeconds: 180
+hunterAgent:
+  enabled: ${enable_hunter}
+  replicaCount: 2
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccount:
+    create: true
+    automountToken: false
+    annotations: {}
+  nodeSelector:
+    sonar-role: agent-runtime
+    gvisor.enabled: "true"
+  tolerations:
+    - key: sonar-role
+      operator: Equal
+      value: agent-runtime
+      effect: NoSchedule
+  annotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+      ephemeral-storage: 15Gi
+    limits:
+      cpu: "2"
+      memory: 8Gi
+      ephemeral-storage: 15Gi
+  networkPolicy:
+    enabled: true
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 25
+  terminationGracePeriodSeconds: 44430
+remediationAgent:
+  enabled: ${enable_remediation}
+  replicaCount: 2
+  securityContext:
+    seccompProfile:
+      type: RuntimeDefault
+  serviceAccount:
+    create: true
+    automountToken: false
+    annotations: {}
+  nodeSelector:
+    sonar-role: agent-runtime
+    gvisor.enabled: "true"
+  tolerations:
+    - key: sonar-role
+      operator: Equal
+      value: agent-runtime
+      effect: NoSchedule
+  annotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+      ephemeral-storage: 50Gi
+    limits:
+      cpu: "4"
+      memory: 8Gi
+      ephemeral-storage: 50Gi
+  networkPolicy:
+    enabled: true
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 25
+  terminationGracePeriodSeconds: 3630
+agentEgressProxy:
+  replicaCount: 2
+  nodeSelector:
+    sonar-role: core
+  serviceAccount:
+    create: true
+    automountToken: false
+    annotations: {}
+  allowedDomains: ${jsonencode(allowed_domains)}
+  networkPolicy:
+    enabled: true
+    egressPorts: [443]
+    egressExcludeCidrs: ["169.254.0.0/16"]
+istio:
+  enabled: ${enable_istio}
+  meshSidecar:
+    enabled: ${enable_istio}
